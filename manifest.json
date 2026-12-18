@@ -36,5 +36,17 @@
   "author": "Comunidad de Ciacco",
   "license": "GPL-3.0-or-later",
   "accentColor": "#1E90FF",
+  "service": {
+    "artifacts": [
+      {
+        "url": "https://github.com/dbqp01/ciacco-qobuz/releases/download/v0.1.0/ciacco-qobuz.exe",
+        "sha256": "da5fd8fc3541da8405cba645891ce0f8cd949abf64838f8ae3e08c5dd7959ef8",
+        "file": "ciacco-qobuz.exe"
+      }
+    ],
+    "executable": "ciacco-qobuz.exe",
+    "args": [],
+    "startupTimeoutMs": 20000
+  },
   "defaultEnabled": false
 }
