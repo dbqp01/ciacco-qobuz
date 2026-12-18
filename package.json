@@ -1,0 +1,15 @@
+{
+  "name": "ciacco-qobuz-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/server.mjs",
+    "check": "node --check src/server.mjs && node --check src/qobuz.mjs && node --check src/streams.mjs && node --check src/config.mjs && node --check scripts/login.mjs",
+    "test": "node --test"
+  }
+}

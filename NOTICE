@@ -1,0 +1,10 @@
+ciacco-qobuz
+
+Separate community sidecar for Ciacco, licensed GPL-3.0-or-later (see LICENSE).
+Ciacco core remains MIT and talks to this process over HTTP.
+
+The dynamic Qobuz app_id/app_secret extraction follows the approach used by
+nathom/streamrip (GPL-3.0): read the public Qobuz web bundle, decode its
+timezone/seed candidates and test the signature candidate on a harmless probe.
+The signed request format and endpoint fields were contrasted with
+music-assistant/server (Apache-2.0), Qobuz provider.

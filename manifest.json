@@ -1,0 +1,39 @@
+{
+  "id": "qobuz",
+  "name": "Qobuz (comunitario)",
+  "version": "0.1.0",
+  "apiVersion": 1,
+  "runtime": "http",
+  "endpoint": "http://127.0.0.1:7399",
+  "capabilities": [
+    "health",
+    "home",
+    "search",
+    "stream",
+    "download",
+    "auth"
+  ],
+  "lossless": true,
+  "allowedDomains": [
+    "www.qobuz.com",
+    "play.qobuz.com",
+    "*.qobuz.com",
+    "*.qobuz.media",
+    "*.akamaized.net"
+  ],
+  "allowLocalhost": true,
+  "configSchema": [
+    {
+      "key": "token",
+      "label": "Token de usuario Qobuz",
+      "type": "string",
+      "required": false,
+      "secret": true
+    }
+  ],
+  "description": "Conector comunitario no oficial de Qobuz: catálogo con token de usuario, FLAC por proxy local y descubrimiento dinámico de app_id/app_secret.",
+  "author": "Comunidad de Ciacco",
+  "license": "GPL-3.0-or-later",
+  "accentColor": "#1E90FF",
+  "defaultEnabled": false
+}
