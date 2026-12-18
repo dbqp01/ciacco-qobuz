@@ -1,18 +1,21 @@
 # Qobuz para Ciacco
 
-Sidecar HTTP comunitario y no oficial. Qobuz exige un token de usuario para el
-catálogo y para `track/getFileUrl`; el plugin no guarda credenciales de
-terceros ni claves fijas.
+Sidecar HTTP comunitario y no oficial. Reproducir o descargar audio completo
+exige una cuenta Qobuz con suscripción activa (Studio/Sublime o equivalente
+según el país); una cuenta sin ese plan no se presenta como FLAC completo. El
+catálogo puede consultarse en invitado con las credenciales públicas de la
+aplicación; el plugin no guarda credenciales de terceros ni claves fijas.
 
 ## Estado
 
 - Node 20+, sin dependencias de ejecución.
-- Descubre `app_id` y `app_secret` desde el bundle público de Qobuz y los cachea
-  24 h en el directorio privado del plugin. La primera consulta puede tardar
-  unos segundos porque descarga el bundle; las siguientes usan caché.
+- Descubre `app_id` y `app_secret` desde la fuente pública de claves usada por
+  flacdownloader.com y, como respaldo, desde el bundle de Qobuz; los cachea 24 h
+  en el directorio privado del plugin.
 - Catálogo, búsqueda, álbumes, listas, artistas, radio/relacionados y proxy de
-  audio por rangos. El audio devuelve FLAC o MP3 según el plan y la pista,
-  prefiriendo FLAC CD para evitar peticiones de hi-res innecesarias.
+  audio por rangos. Con suscripción activa devuelve FLAC o MP3 completo según el
+  plan y la pista, prefiriendo FLAC CD; si Qobuz devuelve una muestra de 30 s
+  (`sample: true`), el plugin la rechaza y pide una cuenta con suscripción.
 - `token` de configuración de Ciacco = `user_auth_token` de Qobuz. También se
   aceptan `QOBUZ_USER_AUTH_TOKEN` o `config.json`.
 - `npm test` cubre la extracción del bundle, la firma MD5 de
@@ -28,10 +31,13 @@ npm start
 ```
 
 El sidecar escucha en `http://127.0.0.1:7399`. Instala esta carpeta como
-plugin local en Ciacco y pega tu `user_auth_token` en **Configurar**.
+plugin local en Ciacco y pulsa **Conectar cuenta**: se abre una ventana temporal
+de Brave/Edge/Chrome con un perfil aislado, inicias sesión en Qobuz y el sidecar
+captura el `user_auth_token` de la sesión, lo valida y lo guarda como secreto.
+No necesitas copiar cookies ni buscar herramientas de desarrollo.
 
-Si tienes email y contraseña de Qobuz y prefieres obtener el token con el
-script incluido:
+Si el navegador no está disponible, el campo avanzado **Token Qobuz** acepta el
+`user_auth_token` manual. También puedes obtenerlo con email y contraseña:
 
 ```powershell
 $env:QOBUZ_EMAIL = "tu@email"
@@ -45,9 +51,10 @@ release gestionada con URL/SHA-256 todavía.
 
 ## Límites
 
-- Qobuz no ofrece un flujo OAuth device estándar aquí: el modo invitado no
-  alcanza para reproducir ni para buscar con su API actual. La UI puede mostrar
-  «cuenta conectada» cuando el token de configuración es válido.
+- Qobuz no ofrece un flujo OAuth device estándar aquí: el catálogo puede
+  funcionar en invitado, pero reproducir/descargar FLAC completo exige el token
+  de una cuenta con suscripción activa. La UI puede mostrar «cuenta conectada»
+  cuando el token de configuración es válido.
 - Es un conector no oficial y Qobuz puede cambiar las rutas internas o invalidar
   la caché de credenciales; el plugin prueba varios candidatos de firma.
 - La licencia del plugin es GPL-3.0-or-later; las grabaciones, portadas y

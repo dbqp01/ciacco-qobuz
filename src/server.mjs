@@ -7,7 +7,9 @@ import {
   loadOrCreateSidecarToken,
   pluginDataDir,
   resolveUserToken,
+  saveStoredToken,
 } from "./config.mjs";
+import { captureInTemporaryBrowser } from "@ciacco/provider-kit/browser-login";
 import { QobuzClient, QobuzError } from "./qobuz.mjs";
 import { StreamRegistry } from "./streams.mjs";
 
@@ -76,6 +78,72 @@ function pageFrom(searchParams) {
   return raw === null || raw === "" ? 0 : raw;
 }
 
+function looksLikeToken(value) {
+  return (
+    typeof value === "string" &&
+    value.length >= 24 &&
+    value.length <= 4096 &&
+    /^[A-Za-z0-9+/=_.-]+$/.test(value) &&
+    !/^https?:/i.test(value)
+  );
+}
+
+function tokenFromJson(value) {
+  if (typeof value === "string") {
+    const text = value.trim();
+    if (!text.startsWith("{") && !text.startsWith("[")) return null;
+    try {
+      return tokenFromJson(JSON.parse(text));
+    } catch {
+      return null;
+    }
+  }
+  if (!value || typeof value !== "object") return null;
+  if (looksLikeToken(value.user_auth_token)) return value.user_auth_token;
+  for (const child of Object.values(value)) {
+    const found = tokenFromJson(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+function qobuzTokenCandidates({ cookies, storage, responses }) {
+  const candidates = new Set();
+  for (const response of responses || []) {
+    const token = tokenFromJson(response.body);
+    if (looksLikeToken(token)) candidates.add(token);
+  }
+  for (const cookie of cookies || []) {
+    const name = String(cookie.name || "");
+    if (/user_auth_token|qobuz.*token|auth.*token|^token$/i.test(name) && looksLikeToken(cookie.value)) {
+      candidates.add(cookie.value);
+    }
+  }
+  const walk = (value, path) => {
+    if (typeof value === "string") {
+      const fromJson = tokenFromJson(value);
+      if (looksLikeToken(fromJson)) candidates.add(fromJson);
+      if (
+        /token|auth|qobuz|user/i.test(path) &&
+        !/email|name|url|cover|image|genre/i.test(path) &&
+        looksLikeToken(value)
+      ) {
+        candidates.add(value);
+      }
+      return;
+    }
+    if (!value || typeof value !== "object") return;
+    for (const [key, child] of Object.entries(value)) {
+      if (/token|auth|qobuz|user/i.test(key) && looksLikeToken(child)) {
+        candidates.add(child);
+      }
+      walk(child, `${path}.${key}`);
+    }
+  };
+  walk(storage || {}, "storage");
+  return [...candidates];
+}
+
 export function createPluginServer(options = {}) {
   const origin = options.origin || DEFAULT_ORIGIN;
   const dataDir = options.dataDir || ensureDataDir(pluginDataDir());
@@ -92,6 +160,57 @@ export function createPluginServer(options = {}) {
       allowLocalAudio: options.allowLocalAudio,
     });
   const expectedHost = new URL(origin).host;
+  let browserLogin = null;
+  let capturedToken = null;
+
+  async function startBrowserLogin() {
+    if (browserLogin?.state === "pending") return browserLogin;
+    browserLogin = { state: "pending" };
+    captureInTemporaryBrowser({
+      url: "https://play.qobuz.com/login",
+      inspect: async (snapshot) => {
+        for (const candidate of qobuzTokenCandidates(snapshot).slice(0, 4)) {
+          if ((await client.authStatus(candidate)).authenticated) return candidate;
+        }
+        return null;
+      },
+      timeoutMs: 300_000,
+    })
+      .then((token) => {
+        if (!looksLikeToken(token)) throw new Error("Qobuz no entregó un token válido.");
+        saveStoredToken(dataDir, token);
+        capturedToken = token;
+        browserLogin = { state: "done" };
+      })
+      .catch((error) => {
+        browserLogin = {
+          state: "failed",
+          error: error instanceof Error ? error.message : "No se pudo iniciar sesión en Qobuz.",
+        };
+      });
+    return browserLogin;
+  }
+
+  function browserStatus() {
+    if (browserLogin?.state === "pending") {
+      return {
+        authenticated: false,
+        libraryImportAvailable: false,
+        method: "browser",
+        state: "pending",
+      };
+    }
+    if (browserLogin?.state === "failed") {
+      return {
+        authenticated: false,
+        libraryImportAvailable: false,
+        method: "browser",
+        state: "failed",
+        error: browserLogin.error,
+      };
+    }
+    return null;
+  }
 
   return createHttpServer(async (request, response) => {
     try {
@@ -111,6 +230,7 @@ export function createPluginServer(options = {}) {
       const method = request.method || "GET";
       const route = segments.slice(1);
       const user = resolveUserToken(request, sidecarToken, dataDir, options.env);
+      if (capturedToken) user.token = capturedToken;
 
       if (route.length === 1 && route[0] === "health") {
         if (method !== "GET") return methodNotAllowed(response, "GET");
@@ -194,13 +314,26 @@ export function createPluginServer(options = {}) {
       }
       if (route.length === 2 && route[0] === "auth" && route[1] === "status") {
         if (method !== "GET") return methodNotAllowed(response, "GET");
+        const pending = browserStatus();
+        if (pending) return sendJson(response, 200, pending);
         sendJson(response, 200, await client.authStatus(user.token));
         return;
       }
       if (route.length === 2 && route[0] === "auth" && route[1] === "device") {
         if (method !== "POST") return methodNotAllowed(response, "POST");
         await readJsonBody(request);
-        sendJson(response, 200, await client.authStatus(user.token));
+        if (browserLogin?.state === "pending") {
+          sendJson(response, 200, browserStatus());
+          return;
+        }
+        if (browserLogin?.state === "failed") browserLogin = null;
+        const current = await client.authStatus(user.token);
+        if (current.authenticated) {
+          sendJson(response, 200, current);
+          return;
+        }
+        await startBrowserLogin();
+        sendJson(response, 200, browserStatus());
         return;
       }
       if (route.length === 2 && route[0] === "auth" && route[1] === "logout") {

@@ -17,6 +17,7 @@
   "allowedDomains": [
     "www.qobuz.com",
     "play.qobuz.com",
+    "flacdownloader.com",
     "*.qobuz.com",
     "*.qobuz.media",
     "*.akamaized.net"
@@ -25,13 +26,13 @@
   "configSchema": [
     {
       "key": "token",
-      "label": "Token de usuario Qobuz",
+      "label": "Token Qobuz (solo si falla Conectar cuenta)",
       "type": "string",
       "required": false,
       "secret": true
     }
   ],
-  "description": "Conector comunitario no oficial de Qobuz: catálogo con token de usuario, FLAC por proxy local y descubrimiento dinámico de app_id/app_secret.",
+  "description": "Conector comunitario no oficial de Qobuz. Para reproducir o descargar audio completo exige una cuenta Qobuz con suscripción activa (Studio/Sublime o equivalente según país); catálogo en invitado cuando las credenciales públicas lo permiten.",
   "author": "Comunidad de Ciacco",
   "license": "GPL-3.0-or-later",
   "accentColor": "#1E90FF",

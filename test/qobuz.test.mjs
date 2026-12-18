@@ -157,6 +157,39 @@ test("signed track/getFileUrl resolves FLAC and computes the signature", async (
   }
 });
 
+test("a 30-second Qobuz sample is rejected instead of returned as full audio", async () => {
+  const temp = ensureDataDir(fs.mkdtempSync(path.join(os.tmpdir(), "ciacco-qobuz-sample-")));
+  try {
+    saveCredentialCache(temp, {
+      appId: "123456789",
+      secrets: ["secret"],
+      selectedSecret: "secret",
+      expiresAt: Date.now() + 3_600_000,
+    });
+    const client = new QobuzClient({
+      dataDir: temp,
+      fetch: async () =>
+        json({
+          url: "https://mcdn.qobuz.com/sample.mp3",
+          mime_type: "audio/mpeg",
+          sample: true,
+          sampling_rate: 44.1,
+          bit_depth: 16,
+        }),
+    });
+    await assert.rejects(
+      () => client.resolveTrack("token", "19512574", "lossless"),
+      (error) => error.status === 403 && error.code === "subscription_required",
+    );
+    await assert.rejects(
+      () => client.resolveTrack(null, "19512574", "lossless"),
+      (error) => error.status === 401,
+    );
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test("Qobuz single-part proxy preserves ranges", async (context) => {
   const data = Buffer.from(Array.from({ length: 9000 }, (_, index) => index & 0xff));
   const upstream = http.createServer((request, response) => {

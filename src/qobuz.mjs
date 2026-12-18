@@ -6,6 +6,7 @@ import {
 
 const API_BASE = "https://www.qobuz.com/api.json/0.2";
 const LOGIN_BASE = "https://play.qobuz.com";
+const PUBLIC_KEY_SOURCE = "https://flacdownloader.com/api/qobuz/keys";
 const USER_AGENT =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
 const PAGE_SIZE = 25;
@@ -91,7 +92,7 @@ function yearFromTimestamp(value) {
   return new Date(number * 1000).getUTCFullYear();
 }
 
-export function mapTrack(track, albumContext) {
+export function mapTrack(track, albumContext, options = {}) {
   const id = String(track?.id ?? "").trim();
   if (!/^\d+$/.test(id)) return null;
   const album = track.album || albumContext;
@@ -102,7 +103,9 @@ export function mapTrack(track, albumContext) {
     artists: artistsOf(track),
     album: text(album?.title),
     durationMs: Math.max(0, Number(track.duration || 0) * 1000),
-    lossless: Number(track.maximum_bit_depth || 0) >= 16,
+    lossless:
+      options.losslessAllowed !== false &&
+      Number(track.maximum_bit_depth || 0) >= 16,
   };
   const artwork = imageOf(track) || imageOf(album);
   if (artwork) mapped.artworkUrl = artwork;
@@ -110,7 +113,7 @@ export function mapTrack(track, albumContext) {
 }
 
 export function mapAlbum(album) {
-  const id = String(album?.id ?? "").trim();
+  const id = String(album?.id ?? album?.qobuz_id ?? "").trim();
   if (!/^\d+$/.test(id)) return null;
   const mapped = {
     kind: "album",
@@ -248,13 +251,43 @@ export class QobuzClient {
     }
     if (this.credentialsPromise) return this.credentialsPromise;
     this.credentialsPromise = (async () => {
-      const login = await this.fetchText(`${LOGIN_BASE}/login`, 2 * 1024 * 1024);
-      const bundlePath = /<script src="(\/resources\/\d+\.\d+\.\d+-[a-z]\d{3}\/bundle\.js)"><\/script>/.exec(
-        login,
-      )?.[1];
-      if (!bundlePath) throw new Error("Bundle de Qobuz no localizado");
-      const bundle = await this.fetchText(`${LOGIN_BASE}${bundlePath}`);
-      const extracted = extractQobuzCredentials(login, bundle);
+      let extracted = null;
+      if (this.env.QOBUZ_APP_ID && this.env.QOBUZ_APP_SECRET) {
+        extracted = {
+          appId: this.env.QOBUZ_APP_ID.trim(),
+          secrets: [this.env.QOBUZ_APP_SECRET.trim()],
+        };
+      }
+      if (!extracted) {
+        try {
+          const response = await this.fetch(PUBLIC_KEY_SOURCE, {
+            signal: AbortSignal.timeout(5_000),
+            headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+          });
+          if (response.ok) {
+            const keys = await response.json().catch(() => null);
+            if (
+              keys &&
+              /^\d{9}$/.test(String(keys.appId || "")) &&
+              typeof keys.appSecret === "string" &&
+              keys.appSecret.length >= 16
+            ) {
+              extracted = { appId: keys.appId, secrets: [keys.appSecret] };
+            }
+          } else {
+            await response.body?.cancel().catch(() => {});
+          }
+        } catch {}
+      }
+      if (!extracted) {
+        const login = await this.fetchText(`${LOGIN_BASE}/login`, 2 * 1024 * 1024);
+        const bundlePath = /<script src="(\/resources\/\d+\.\d+\.\d+-[a-z]\d{3}\/bundle\.js)"><\/script>/.exec(
+          login,
+        )?.[1];
+        if (!bundlePath) throw new Error("Bundle de Qobuz no localizado");
+        const bundle = await this.fetchText(`${LOGIN_BASE}${bundlePath}`);
+        extracted = extractQobuzCredentials(login, bundle);
+      }
       if (!extracted) throw new Error("Credenciales de Qobuz no localizadas");
       const cached = {
         appId: extracted.appId,
@@ -298,15 +331,15 @@ export class QobuzClient {
       request_ts: timestamp,
       request_sig: signature,
       app_id: credentials.appId,
-      user_auth_token: token,
     });
+    if (token) query.set("user_auth_token", token);
     return this.fetch(`${API_BASE}/track/getFileUrl?${query}`, {
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
       headers: {
         Accept: "application/json",
         "User-Agent": USER_AGENT,
         "X-App-Id": credentials.appId,
-        "X-User-Auth-Token": token,
+        ...(token ? { "X-User-Auth-Token": token } : {}),
       },
     });
   }
@@ -352,21 +385,20 @@ export class QobuzClient {
   }
 
   async apiRequest(token, endpoint, params = {}, options = {}) {
-    if (!token) throw authRequired();
     const credentials = await this.discoverCredentials();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const query = new URLSearchParams();
       for (const [key, value] of Object.entries(params)) {
         if (value !== undefined && value !== null) query.set(key, String(value));
       }
-      if (options.sign) {
+      if (options.sign !== false) {
         const secret = await this.selectSecret(token);
         const timestamp = String(this.now() / 1000);
         const signature = canonicalFor(params, timestamp, secret);
         query.set("request_ts", timestamp);
         query.set("request_sig", signature);
         query.set("app_id", credentials.appId);
-        query.set("user_auth_token", token);
+        if (token) query.set("user_auth_token", token);
       }
       const response = await this.fetch(
         `${API_BASE}/${String(endpoint).replace(/^\/+/, "")}${query.size ? `?${query}` : ""}`,
@@ -376,14 +408,14 @@ export class QobuzClient {
             Accept: "application/json",
             "User-Agent": USER_AGENT,
             "X-App-Id": credentials.appId,
-            "X-User-Auth-Token": token,
+            ...(token ? { "X-User-Auth-Token": token } : {}),
           },
         },
       );
       const payload = await this.readJson(response);
       if (
         response.status === 400 &&
-        options.sign &&
+        options.sign !== false &&
         attempt === 0 &&
         /request_sig|signature/i.test(String(payload?.message || ""))
       ) {
@@ -417,8 +449,8 @@ export class QobuzClient {
         authenticated: false,
         libraryImportAvailable: false,
         method: "token",
-        state: "failed",
-        error: "Configura el token de usuario Qobuz o ejecuta scripts/login.mjs.",
+        state: "idle",
+        error: "Modo invitado: catálogo. Conecta una cuenta Qobuz con suscripción activa para reproducir y descargar FLAC completo.",
       };
     }
     try {
@@ -482,7 +514,15 @@ export class QobuzClient {
       const itemKind = kinds[index];
       const group = result.value?.[apiTypes[itemKind]];
       const rows = Array.isArray(group?.items) ? group.items : [];
-      items.push(...rows.map((row) => map[itemKind](row)).filter(Boolean));
+      items.push(
+        ...rows
+          .map((row) =>
+            itemKind === "track"
+              ? mapTrack(row, undefined, { losslessAllowed: Boolean(token) })
+              : map[itemKind](row),
+          )
+          .filter(Boolean),
+      );
       if (Number(group?.total || 0) > offset + PAGE_SIZE) nextPage = page + 1;
     }
     if (succeeded === 0) throw lastError || new QobuzError(502, "upstream_error", "Qobuz no respondió");
@@ -539,11 +579,68 @@ export class QobuzClient {
 
   async getAlbum(token, remoteId) {
     const id = requireId(remoteId, "álbum");
-    const base = await this.apiRequest(token, "album/get", { album_id: id });
-    const result = await this.fetchTracks(token, "album/get", { album_id: id }, 10, 1000);
+    try {
+      const base = await this.apiRequest(token, "album/get", { album_id: id });
+      const result = await this.fetchTracks(token, "album/get", { album_id: id }, 10, 1000);
+      return {
+        album: { ...mapAlbum(base), remoteId: id },
+        tracks: result.items
+          .map((track) =>
+            mapTrack(track, base, { losslessAllowed: Boolean(token) }),
+          )
+          .filter(Boolean),
+      };
+    } catch (error) {
+      try {
+        return await this.getGuestAlbum(token, id);
+      } catch {
+        throw error;
+      }
+    }
+  }
+
+  async getGuestAlbum(token, id) {
+    const response = await this.fetch(
+      `https://flacdownloader.com/api/qobuz/album/${encodeURIComponent(id)}`,
+      {
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { Accept: "application/json", "User-Agent": USER_AGENT },
+      },
+    );
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error("Álbum Qobuz no disponible");
+    }
+    const data = await this.readJson(response);
+    const album = data?.album || {};
+    const year = Number(album.year || String(album.date || "").slice(0, 4));
     return {
-      album: mapAlbum(base),
-      tracks: result.items.map((track) => mapTrack(track, base)).filter(Boolean),
+      album: {
+        kind: "album",
+        remoteId: id,
+        title: text(album.title),
+        artists: text(album.artist) ? [text(album.artist)] : [],
+        ...(Number.isFinite(year) && year > 0 ? { year: year | 0 } : {}),
+        ...(imageUrl(text(album.cover)) ? { artworkUrl: text(album.cover) } : {}),
+      },
+      tracks: (Array.isArray(data?.tracks) ? data.tracks : [])
+        .map((track) => {
+          const trackId = String(track?.id ?? "").trim();
+          if (!/^\d+$/.test(trackId)) return null;
+          return {
+            kind: "track",
+            remoteId: trackId,
+            title: text(track.title),
+            artists: text(track.artist) ? [text(track.artist)] : [],
+            album: text(track.album || album.title),
+            durationMs: Math.max(0, Number(track.durationMs || 0)),
+            lossless: Boolean(token) && Number(track.bitDepth || 0) >= 16,
+            ...(imageUrl(text(track.cover || album.cover))
+              ? { artworkUrl: text(track.cover || album.cover) }
+              : {}),
+          };
+        })
+        .filter(Boolean),
     };
   }
 
@@ -553,7 +650,11 @@ export class QobuzClient {
     const result = await this.fetchTracks(token, "playlist/get", { playlist_id: id }, 20, 2000);
     return {
       playlist: mapPlaylist(base),
-      tracks: result.items.map((track) => mapTrack(track)).filter(Boolean),
+      tracks: result.items
+        .map((track) =>
+          mapTrack(track, undefined, { losslessAllowed: Boolean(token) }),
+        )
+        .filter(Boolean),
       incomplete: result.incomplete,
     };
   }
@@ -577,7 +678,9 @@ export class QobuzClient {
       });
       tracks = (search?.tracks?.items || [])
         .filter((track) => String(track?.performer?.id || "") === id || !track?.performer?.id)
-        .map((track) => mapTrack(track))
+        .map((track) =>
+          mapTrack(track, undefined, { losslessAllowed: Boolean(token) }),
+        )
         .filter(Boolean)
         .slice(0, 25);
     } catch {
@@ -604,7 +707,11 @@ export class QobuzClient {
       offset,
     });
     const response = {
-      tracks: (data?.tracks?.items || []).map((track) => mapTrack(track)).filter(Boolean),
+      tracks: (data?.tracks?.items || [])
+        .map((track) =>
+          mapTrack(track, undefined, { losslessAllowed: Boolean(token) }),
+        )
+        .filter(Boolean),
     };
     if (Number(data?.tracks?.total || 0) > offset + PAGE_SIZE) {
       response.nextPage = Math.floor(offset / PAGE_SIZE) + 1;
@@ -644,7 +751,11 @@ export class QobuzClient {
       offset: 0,
     });
     return {
-      tracks: (data?.tracks?.items || []).map((item) => mapTrack(item)).filter(Boolean),
+      tracks: (data?.tracks?.items || [])
+        .map((item) =>
+          mapTrack(item, undefined, { losslessAllowed: Boolean(token) }),
+        )
+        .filter(Boolean),
       otherVersions: [],
       albums: track?.album ? [mapAlbum(track.album)].filter(Boolean) : [],
       artists: [],
@@ -654,11 +765,16 @@ export class QobuzClient {
 
   async resolveTrack(token, remoteId, quality) {
     const id = requireId(remoteId, "pista");
-    if (!token) throw authRequired();
+    if (!token) {
+      throw authRequired(
+        "Conecta una cuenta Qobuz con suscripción activa para reproducir audio completo.",
+      );
+    }
     const qualities =
       String(quality || "").toLowerCase() === "lossless"
         ? [6, 7, 27, 5]
         : [5];
+    let sawSample = false;
     for (const formatId of qualities) {
       try {
         const data = await this.apiRequest(
@@ -669,6 +785,10 @@ export class QobuzClient {
         );
         const url = text(data?.url);
         if (!url) continue;
+        if (data?.sample === true) {
+          sawSample = true;
+          continue;
+        }
         const mime =
           data?.mime_type === "audio/flac" ? "audio/flac" : "audio/mpeg";
         const bitDepth = Number(data?.bit_depth || 16);
@@ -687,6 +807,13 @@ export class QobuzClient {
       } catch (error) {
         if (error instanceof QobuzError && error.status === 401) throw error;
       }
+    }
+    if (sawSample) {
+      throw new QobuzError(
+        403,
+        "subscription_required",
+        "La cuenta Qobuz no tiene una suscripción activa para audio completo.",
+      );
     }
     throw new QobuzError(404, "not_available", "Qobuz no ofreció una fuente para esta pista");
   }
